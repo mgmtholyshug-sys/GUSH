@@ -1,0 +1,59 @@
+name: Build GUSH macOS VST3
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build-mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone JUCE 9.0.6
+        run: git clone --depth 1 --branch 9.0.6 https://github.com/juce-framework/JUCE.git JUCE
+      - name: Configure universal
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13 -DGUSH_BUILD_TESTS=OFF
+      - name: Build VST3
+        run: cmake --build build --config Release --target GUSH_VST3 -j 3
+      - name: Package
+        run: |
+          set -e
+          VST3=$(find build -name "GUSH.vst3" -maxdepth 6 | head -1)
+          echo "found: $VST3"
+          file "$VST3/Contents/MacOS/GUSH"
+          lipo -info "$VST3/Contents/MacOS/GUSH"
+          codesign --force --deep --sign - "$VST3"
+          mkdir -p dist
+          cp -R "$VST3" dist/
+          cat > dist/INSTALL-MAC.txt <<'EOF'
+          GUSH macOS VST3 install:
+          1. Copy GUSH.vst3 to ~/Library/Audio/Plug-Ins/VST3/
+             (Finder > Go > Go to Folder > ~/Library/Audio/Plug-Ins/VST3)
+          2. If macOS blocks it, open Terminal and run:
+             xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/GUSH.vst3
+          3. Open FL Studio > Options > Manage plugins > Find installed plugins
+          4. Star GUSH, then Channel Rack > + > GUSH
+          EOF
+          cd dist && zip -r -9 ../GUSH-Mac-VST3.zip GUSH.vst3 INSTALL-MAC.txt && cd ..
+          ls -lh GUSH-Mac-VST3.zip
+          shasum -a 256 GUSH-Mac-VST3.zip > GUSH-Mac-VST3.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GUSH-Mac-VST3
+          path: GUSH-Mac-VST3.zip
+      - name: Commit zip back in base64 chunks for retrieval
+        run: |
+          set -e
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git checkout --orphan mac-build-output
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name '.git' ! -name 'GUSH-Mac-VST3.zip' ! -name 'GUSH-Mac-VST3.zip.sha256' -exec rm -rf {} +
+          mkdir chunks
+          base64 -i GUSH-Mac-VST3.zip | split -b 700k - chunks/part-
+          cp GUSH-Mac-VST3.zip.sha256 chunks/
+          ls -lh chunks/
+          git add chunks
+          git commit -m "GUSH Mac VST3 build"
+          git push --force origin mac-build-output
